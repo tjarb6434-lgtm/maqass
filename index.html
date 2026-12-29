@@ -98,6 +98,12 @@ header{gap:5px}header b{font-size:16px}#newP{order:9}
 </div>
 </div>
 <div id="silbar"><button class="pri" id="silGo"></button><button id="silNo">إلغاء</button></div>
+<div id="err" style="display:none;position:fixed;top:60px;left:8px;right:8px;z-index:50;background:#7a1f2a;border-radius:10px;padding:10px;font-size:12px;direction:ltr;word-break:break-word" onclick="this.style.display='none'"></div>
+<script>
+function showErr(m){var e=document.getElementById('err');e.style.display='block';e.textContent='ERROR: '+m;}
+addEventListener('error',function(ev){if(ev.message)showErr(ev.message+' @'+ev.lineno)});
+addEventListener('unhandledrejection',function(ev){showErr((ev.reason&&ev.reason.message)||ev.reason)});
+</script>
 <div id="busy"><div id="busyMsg"></div><progress id="busyBar" max="1"></progress><button id="busyCancel">إلغاء</button></div>
 <input type="file" id="file" accept="video/*,image/*,audio/*" multiple hidden>
 <script type="importmap">{"imports":{"mediabunny":"https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/dist/bundles/mediabunny.min.mjs"}}</script>
@@ -147,7 +153,14 @@ const total = () => S.clips.reduce((a, c) => a + clipDur(c), 0);
 const at = t => { const l = timeline(); return l.find(o => t >= o.start && t < o.end) || l[l.length - 1]; };
 
 /* ---------- الاستيراد ---------- */
-function once(el, ev, ms = 8000) {
+/* Safari على الآيفون لا يحمّل الإطارات إلا إذا كان الفيديو داخل الصفحة وشُغّل صامتًا مرة */
+const bin = document.createElement('div'); bin.style.cssText = 'position:fixed;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none;bottom:0;left:0'; document.body.append(bin);
+async function prime(v) {
+  const was = v.muted; v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); bin.append(v);
+  try { await Promise.race([v.play(), new Promise(r => setTimeout(r, 1500))]); } catch {}
+  v.pause(); v.muted = was;
+}
+function once(el, ev, ms = 20000) {
   return new Promise((res, rej) => {
     const to = setTimeout(() => done(rej, new Error('timeout')), ms);
     const ok = () => done(res), bad = () => done(rej, new Error('media error'));
@@ -167,6 +180,7 @@ async function loadMedia(id, blob, name) {
     el.preload = 'auto'; el.playsInline = true; el.src = m.url;
     const meta = once(el, 'loadedmetadata'); el.load(); await meta;
     if (!isFinite(el.duration)) { el.currentTime = 1e7; await once(el, 'timeupdate').catch(() => {}); el.currentTime = 0; }
+    if (type === 'video') await prime(el);
     m.dur = el.duration; m.w = el.videoWidth || 0; m.h = el.videoHeight || 0;
     if (type === 'video') {
       try {
@@ -388,8 +402,8 @@ async function makeTail(c) {
     if (m.type === 'image') grabTail(c, W, H, m.el, m.w, m.h);
     else {
       const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = m.url;
-      await once(v, 'loadeddata'); const s = once(v, 'seeked'); v.currentTime = Math.max(0, c.out - .05); await s;
-      grabTail(c, W, H, v, m.w, m.h); v.removeAttribute('src'); v.load();
+      await once(v, 'loadedmetadata'); await prime(v); const s = once(v, 'seeked', 5000); v.currentTime = Math.max(0, c.out - .05); await s;
+      grabTail(c, W, H, v, m.w, m.h); v.removeAttribute('src'); v.load(); v.remove();
     }
     if (!playing) draw();
   } catch {} finally { pending.delete(key); }
@@ -490,13 +504,13 @@ async function prepare(m) {
   else {
     try {
       const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = m.url;
-      await once(v, 'loadeddata');
+      await once(v, 'loadedmetadata'); await prime(v);
       const n = clamp(Math.ceil(m.dur), 1, 30);
       for (let i = 0; i < n; i++) {
         const s = once(v, 'seeked', 4000); v.currentTime = (i + .5) * m.dur / n; await s;
         const cv = document.createElement('canvas'); cv.height = 58; cv.width = Math.max(20, Math.round(58 * m.w / m.h)); cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height); frames.push(cv);
       }
-      v.removeAttribute('src'); v.load();
+      v.removeAttribute('src'); v.load(); v.remove();
     } catch {}
     try {
       const b = await audioBuffer(m.id);
